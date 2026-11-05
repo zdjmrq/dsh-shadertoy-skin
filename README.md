@@ -43,6 +43,10 @@ npm 包名**没有 scope、也不带作者用户名**：不是 `@zdjmrq/dsh-shad
 npm view dsh-shadertoy-skin version   # 确认 npm 上真实存在的版本
 ```
 
+## DSH 兼容性
+
+`0.4.7` 已核对 DSH `0.2.2-rc.1`：无需修改运行代码或重新安装皮肤包。核对范围、验证结果及限制见 [兼容性记录](docs/COMPATIBILITY.md)。
+
 ## 从 ShaderToy 装一个作品
 
 插件自带 15 个预设（3 个自写 MIT + 11 个第三方作品及 1 个无闪电变体，第三方项目标注 CC BY-NC-SA 3.0；造山的侵蚀算法组件另保留 MPL 2.0，见文末许可证），但真正好玩的是把你喜欢的 ShaderToy 作品装进来。**三种做法，任选一种：**
