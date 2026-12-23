@@ -169,6 +169,15 @@ window.__ModuleLoader__.load({
           let playerReady = false
           let playerInitAttempts = 0
           let initRequest = 0
+          // load/self-heal can race before the first `ready`. Coalesce those
+          // attempts, and keep built-in sources only for this startup round:
+          // ready/error/switch/recreate clear them so dev reloads stay fresh.
+          let initFlight = null
+          const startupPresetReads = new Map()
+          function resetInitReads() {
+            initFlight = null
+            startupPresetReads.clear()
+          }
           let presetRequest = 0
           let stateRequest = 0
           let paramsRevision = 0
@@ -430,13 +439,28 @@ window.__ModuleLoader__.load({
             if (entry) {
               return { id: entry.id, name: entry.name || entry.id, code: entry.code }
             }
-            const manifest = await fetchJson(`${BASE}/presets/index.json`).catch(() => [])
-            const list = Array.isArray(manifest) ? manifest : []
-            const item = list.find(candidate => candidate.id === id) ?? list[0]
-            if (!item) throw new Error('no presets available')
-            const { loadBuiltin } = await import(`${BASE}/project.js`)
-            const code = await loadBuiltin(item, file => fetchText(`${BASE}/presets/${file}`))
-            return { id: item.id, name: item.name || item.id, code }
+            const pending = startupPresetReads.get(id)
+            if (pending) return pending
+            const read = (async () => {
+              const manifest = await fetchJson(`${BASE}/presets/index.json`).catch(() => [])
+              const list = Array.isArray(manifest) ? manifest : []
+              const item = list.find(candidate => candidate.id === id) ?? list[0]
+              if (!item) throw new Error('no presets available')
+              const { loadBuiltin } = await import(`${BASE}/project.js`)
+              const code = await loadBuiltin(item, file => fetchText(`${BASE}/presets/${file}`))
+              return { id: item.id, name: item.name || item.id, code }
+            })()
+            startupPresetReads.set(id, read)
+            try {
+              const preset = await read
+              // An unknown id falls back to the first manifest entry. Let a
+              // follow-up attempt for that resolved id share the same read.
+              if (preset.id !== id) startupPresetReads.set(preset.id, Promise.resolve(preset))
+              return preset
+            } catch (error) {
+              if (startupPresetReads.get(id) === read) startupPresetReads.delete(id)
+              throw error
+            }
           }
 
           function postTo(target, message) {
@@ -448,36 +472,46 @@ window.__ModuleLoader__.load({
             for (const win of panelWindows) postTo(win, message)
           }
 
-          async function sendInit(frame, revision = ++initRevision) {
-            if (frame === null || playerInitAttempts >= 4) return
-            const request = ++initRequest
+          function sendInit(frame, revision, fresh = false) {
+            if (frame === null || playerInitAttempts >= 4) return Promise.resolve()
             const id = store.activeId
+            const requestedId = id ?? FALLBACK_PRESET
+            if (!fresh && initFlight !== null && initFlight.frame === frame
+              && initFlight.id === requestedId && initFlight.request === initRequest) return initFlight.promise
+            const request = ++initRequest
+            const nextRevision = revision ?? ++initRevision
             playerInitAttempts += 1
-            const retry = (delay) => {
-              if (playerInitAttempts >= 4) return
-              timers.push(setTimeout(() => {
-                if (request === initRequest && booted && !playerReady && background === frame) void sendInit(frame, revision)
-              }, delay))
-            }
-            try {
-              const preset = await resolvePreset(store.activeId ?? FALLBACK_PRESET)
-              if (!booted || request !== initRequest || frame !== background || id !== store.activeId) return
-              store.activeId = preset.id
-              // theme first: the player keeps per-theme preview defaults only until
-              // it receives an explicit look, and init carries that explicit look
-              postTo(frame, { type: 'theme', dark: isDark() })
-              postTo(frame, { type: 'init', revision, preset, params: { ...effective(), ...playerLook() } })
-              broadcastPanel({ type: 'preset', id: preset.id, name: preset.name })
-              retry(3000)
-            } catch (error) {
-              console.warn('[shadertoy-skin] could not start the renderer:', error)
-              retry(900)
-            }
+            const attempt = (async () => {
+              const retry = (delay) => {
+                if (playerInitAttempts >= 4) return
+                timers.push(setTimeout(() => {
+                  if (request === initRequest && booted && !playerReady && background === frame) void sendInit(frame, nextRevision, true)
+                }, delay))
+              }
+              try {
+                const preset = await resolvePreset(requestedId)
+                if (!booted || request !== initRequest || frame !== background || id !== store.activeId) return
+                store.activeId = preset.id
+                // theme first: the player keeps per-theme preview defaults only until
+                // it receives an explicit look, and init carries that explicit look
+                postTo(frame, { type: 'theme', dark: isDark() })
+                postTo(frame, { type: 'init', revision: nextRevision, preset, params: { ...effective(), ...playerLook() } })
+                broadcastPanel({ type: 'preset', id: preset.id, name: preset.name })
+                retry(3000)
+              } catch (error) {
+                if (initFlight?.request === request) initFlight = null
+                console.warn('[shadertoy-skin] could not start the renderer:', error)
+                retry(900)
+              }
+            })()
+            initFlight = { frame, id: requestedId, request, promise: attempt }
+            return attempt
           }
 
           function createBackground() {
             const existing = document.getElementById(BG_ID)
             if (existing) return existing
+            resetInitReads()
             const frame = document.createElement('iframe')
             frame.id = BG_ID
             frame.title = 'ShaderToy background'
@@ -493,7 +527,7 @@ window.__ModuleLoader__.load({
             frame.addEventListener('load', () => {
               playerInitAttempts = 0
               playerReady = false
-              void sendInit(frame)
+              void sendInit(frame, undefined, true)
             })
             return frame
           }
@@ -501,6 +535,7 @@ window.__ModuleLoader__.load({
           function removeBackground() {
             endInteraction()
             initRequest++
+            resetInitReads()
             document.getElementById(BG_ID)?.remove()
             background = null
           }
@@ -600,12 +635,13 @@ window.__ModuleLoader__.load({
                   const request = ++presetRequest
                   lastPlayback = null; lastRendererError = null; lastAudio = null
                   initRequest++
+                  resetInitReads()
                   await reloadState()
                   if (!booted || request !== presetRequest) return
                   store.activeId = message.id
                   playerInitAttempts = 0
                   playerReady = false
-                  if (background) await sendInit(background)
+                  if (background) await sendInit(background, undefined, true)
                   applyGlass()
                   syncEnabled()
                 }
@@ -755,6 +791,7 @@ window.__ModuleLoader__.load({
                 playerReady = true
                 playerInitAttempts = 0
                 lastRendererError = null
+                resetInitReads()
               } else if (message.type === 'audio') {
                 audioSuspended = message.state === 'suspended'
                 lastAudio = message
@@ -765,6 +802,9 @@ window.__ModuleLoader__.load({
                 endInteraction()
                 console.warn('[shadertoy-skin] renderer reported an error:', message.stage, message.log)
                 lastRendererError = { type: 'error', stage: message.stage, log: String(message.log ?? '').slice(0, 400) }
+                // A retry after a failed compile should reload source so a fix
+                // made during development is picked up instead of restarting stale code.
+                startupPresetReads.clear()
                 broadcastPanel(lastRendererError)
               }
               return
