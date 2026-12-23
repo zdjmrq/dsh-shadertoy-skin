@@ -69,6 +69,7 @@ async function main() {
   check('license is MIT', pkg.license === 'MIT', `got ${pkg.license}`)
   check('type is module', pkg.type === 'module')
   check('engines.node >= 22.14.0', String(pkg.engines?.node ?? '').includes('22.14'), `got ${pkg.engines?.node}`)
+  check('engines.dsh targets DSH 0.4.x', pkg.engines?.dsh === '^0.4.0-alpha.1', `got ${pkg.engines?.dsh}`)
   check('private is not true', pkg.private !== true)
 
   // Trusted publishing requires repository.url to match the GitHub repository exactly.

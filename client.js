@@ -245,20 +245,36 @@ window.__ModuleLoader__.load({
           const CLEAR_TOKENS = {
             '--dsw-alias-bg-base': { light: 'transparent', dark: 'transparent' },
             '--dsw-specific-sidebar-fill': { light: 'transparent', dark: 'transparent' },
+            // DSH 0.4 draws its desktop sidebar as a wash/tint gradient on top
+            // of the fill. Keep that decoration clear so the shader remains the
+            // only background, as it already is on the other platforms.
+            '--dsw-specific-sidebar-wash-top': { light: 'transparent', dark: 'transparent' },
+            '--dsw-specific-sidebar-wash-bottom': { light: 'transparent', dark: 'transparent' },
+            '--dsw-specific-sidebar-tint': { light: 'transparent', dark: 'transparent' },
             '--shader-skin-dialog-surface': { light: '#fff', dark: '#232324' },
           }
           // The boxes that follow the `panels` level: cards, nested panels, code
           // blocks and the composer/editor surface (`bg-module-platform`).
           const LAYER_TOKENS = [
             '--dsw-alias-bg-layer-1', '--dsw-alias-bg-layer-2',
-            '--dsw-alias-bg-layer-3', '--dsw-alias-bg-layer-4',
+            '--dsw-alias-bg-layer-3',
             '--dsw-alias-bg-module-platform',
+            // Added by DSH 0.4 for changed-file/plan/schedule cards and text or
+            // document previews. settings-card-fill is an alias of layer-2 and
+            // already follows it without another override here.
+            '--dsw-alias-card-fill', '--dsw-alias-card-fill-hover',
+            '--dsw-alias-bg-document-preview',
           ]
           const RAISED_TOKENS = [
             '--dsw-alias-bg-overlay', '--dsw-specific-menu', '--dsw-menu-surface-fill',
             '--dsw-alias-menu-group-header-fill', '--dsw-specific-selector',
             '--dsw-specific-input-major',
-            '--dsw-alias-button-elevated-fill', '--dsw-alias-button-elevated-hover',
+            '--dsw-alias-button-elevated-fill',
+            // DSH 0.4's macOS sidebar gives New Session and its collapsed rail
+            // these separate glass fills. They replace elevated/button fills on
+            // those selectors, so override them as controls too.
+            '--dsw-specific-sidebar-glass-fill', '--dsw-specific-sidebar-glass-hover',
+            '--dsw-specific-sidebar-glass-collapsed-fill', '--dsw-specific-sidebar-glass-collapsed-hover',
             '--dsw-alias-button-floating-fill', '--dsw-alias-button-floating-hover',
           ]
           /**
@@ -271,6 +287,12 @@ window.__ModuleLoader__.load({
             '--dsw-alias-markdown-code-block-banner',
             '--dsw-alias-markdown-inline-code',
             '--dsw-specific-bubble',
+            // 40px icon tile inside DSH 0.4 cards. It is a content surface
+            // rather than a structural layer; without the override it keeps a
+            // fixed 50% (light) fill even in clear mode and stacks over half
+            // cards. Keep bg-skeleton native: its 4–8% loading shimmer is not
+            // a panel and must stay visually light.
+            '--dsw-alias-card-tile-fill',
           ]
 
           /** `panels` = opaque (leave theme fills) | half | clear. */

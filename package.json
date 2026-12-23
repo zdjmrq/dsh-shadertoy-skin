@@ -112,7 +112,8 @@
     "access": "public"
   },
   "engines": {
-    "node": ">=22.14.0"
+    "node": ">=22.14.0",
+    "dsh": "^0.4.0-alpha.1"
   },
   "scripts": {
     "dev": "node tools/dev-server.mjs 8730",

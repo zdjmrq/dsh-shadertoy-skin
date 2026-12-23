@@ -194,8 +194,10 @@ Shader 没有通用的“播完”事件，因此自动模式是一种保守判�
 
 ## 要求
 
-- DeepSeek Harness **0.2.x**（桌面版或 `dsh web`）
+- DeepSeek Harness **0.4.x**（桌面版或 `dsh web`；已按 **0.4.0-alpha.1** 审查，并在隔离的 `dsh web` 实测）。`package.json` 的 `engines.dsh` 声明为 `^0.4.0-alpha.1`，与旧版 0.2/0.3 不再共用同一支持范围。
 - 支持 **WebGL2** 的显卡/驱动（Electron 走 ANGLE，绝大多数机器可用）
+
+**0.4 主题兼容说明**：透明度设置覆盖 0.4 新增的卡片底、悬停底、40px 卡片图标底、文档预览和 macOS 侧栏 wash/glass；旧版已删除的 token 不再写入。加载占位 `--dsw-alias-bg-skeleton` 保留主题原生的 4%/8% 低透明度，不纳入玻璃层——它只是短暂的加载提示，不应变成大块不透明面板。
 
 ## 安装
 
@@ -325,7 +327,7 @@ npm run test:multi       # 多文件导入/编辑、内置项目与 iChannelTime
 npm run test:worker      # 线程卡死、超时恢复、GPU 熔断、安全模式与音频设备失败隔离
 npm run test:editor      # 多文件标签编辑器、保存失败/重试/回滚
 npm run test:surfaces    # 设置页自身透明度与 iframe 合成
-npm run test:transparency # 18 组语义表面组合
+npm run test:transparency # 18 组 DSH 0.4 语义表面组合（含新卡片、文档预览、macOS 侧栏玻璃）
 npm run test:community   # 新内置项目、造山笔刷与地牢实际键盘玩法
 npm run test:adversarial # 恶意/畸形 Host 输入、坏 GLSL、伪造交互消息、连续切换
 npm run test:soak        # 可选长跑：反复切作品/开关背景/改窗口大小并检查页面堆增长（不进 CI）
