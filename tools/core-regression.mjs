@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { startHarness } from './browser-harness.mjs'
+import { runProbeAsyncRegression } from './probe-async-regression.mjs'
 
 const h = await startHarness()
 let browser
@@ -161,6 +162,7 @@ try {
   assert.equal(await player().evaluate(() => window.__player.audio.state), 'running')
   assert.ok(await player().evaluate(() => window.__player.playback.musicTime <= window.__player.playback.musicDuration + 0.0001))
   console.log('ok    automatic music duration, once/loop and trailing-silence detection work independently of image looping and mute')
+  await runProbeAsyncRegression({ browser, h, errors })
   assert.deepEqual(errors, [])
   console.log('core regressions ok')
 } finally { await browser?.close(); await h.close() }

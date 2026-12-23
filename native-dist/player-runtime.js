@@ -906,12 +906,20 @@ import { createPipeline } from './pipeline.js'
   if (STANDALONE) window.__audioInternals = audio
 
   const state = { time: 0, dt: 0, frame: 0, last: 0, drawMs: 0, fps: 0, fpsAcc: 0, fpsFrames: 0, ready: false, pendingSound: false }
-  const playback = { duration: 0, repeats: 0, lastProbe: 0, stableSince: 0, motion: 0, sample: null, fbo: null, tex: null, bytes: new Uint8Array(16 * 16 * 4) }
+  const playback = { duration: 0, repeats: 0, lastProbe: 0, stableSince: 0, motion: 0, sample: null, fbo: null, tex: null, bytes: new Uint8Array(16 * 16 * 4), pbo: null, fence: null, pending: null, asyncProbe: true }
+  function discardProbe() {
+    if (playback.fence) {
+      try { gl.deleteSync(playback.fence) } catch { /* context lost */ }
+      playback.fence = null
+    }
+    playback.pending = null
+  }
   function resetDetection() {
     playback.lastProbe = 0
     playback.stableSince = state.time
     playback.motion = 0
     playback.sample = null
+    discardProbe()
   }
   function replayImage(period = 0) {
     state.time = period > 0 ? state.time % period : 0
@@ -921,45 +929,134 @@ import { createPipeline } from './pipeline.js'
     resetDetection()
     pipeline?.clear()
   }
-  function detectImageEnd(now) {
-    if (!params.loop || params.loopMode !== 'auto' || playback.duration || params.speed === 0 || !program) return
-    if (mouse.down) { resetDetection(); return }
-    if (now - playback.lastProbe < 500) return
-    playback.lastProbe = now
-    if (!playback.fbo) {
-      playback.tex = gl.createTexture()
-      gl.bindTexture(gl.TEXTURE_2D, playback.tex)
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 16, 16, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-      playback.fbo = gl.createFramebuffer()
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, playback.fbo)
-      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, playback.tex, 0)
-      if (gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-        return
-      }
+  function playbackTarget() {
+    if (playback.fbo) return true
+    playback.tex = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D, playback.tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 16, 16, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    playback.fbo = gl.createFramebuffer()
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, playback.fbo)
+    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, playback.tex, 0)
+    if (gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.deleteFramebuffer(playback.fbo); playback.fbo = null
+      gl.deleteTexture(playback.tex); playback.tex = null
+      return false
     }
-    // Downsample the rendered frame on GPU. Read only 1 KB twice a second;
-    // no full-resolution readback and no second shader render.
+    return true
+  }
+  function downsampledFrame() {
+    // Downsample the rendered frame on GPU to 16×16, never read the full canvas.
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, playback.fbo)
     gl.blitFramebuffer(0, 0, canvas.width, canvas.height, 0, 0, 16, 16, gl.COLOR_BUFFER_BIT, gl.NEAREST)
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, playback.fbo)
-    gl.readPixels(0, 0, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, playback.bytes)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  }
+  function applyProbe(time) {
     let delta = 0
     if (playback.sample) for (let i = 0; i < playback.bytes.length; i++) delta = Math.max(delta, Math.abs(playback.sample[i] - playback.bytes[i]))
     if (!playback.sample || delta > 2) {
       if (playback.sample) playback.motion++
       playback.sample = playback.bytes.slice()
-      playback.stableSince = state.time
-    } else if (playback.motion >= 3 && state.time >= 8 && state.time - playback.stableSince >= 5) {
+      playback.stableSince = time
+    } else if (playback.motion >= 3 && time >= 8 && time - playback.stableSince >= 5) {
       // A still image from startup is not an ended animation. Require observed
       // motion, then five shader-seconds of stability against the same baseline.
       playback.duration = playback.stableSince + 0.5
       replayImage()
     }
+  }
+  function syncProbe() {
+    if (!playbackTarget()) return false
+    downsampledFrame()
+    gl.readPixels(0, 0, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, playback.bytes)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    applyProbe(state.time)
+    return true
+  }
+  function pollProbe() {
+    const fence = playback.fence
+    if (!fence) return
+    let status = gl.WAIT_FAILED
+    try { status = gl.clientWaitSync(fence, 0, 0) } catch { status = gl.WAIT_FAILED }
+    // WebGL2 status constants: ALREADY_SIGNALED=0x911A, TIMEOUT_EXPIRED=0x911B,
+    // CONDITION_SATISFIED=0x911C, WAIT_FAILED=0x911D. Only the first and third
+    // mean the PBO is ready; 0x911B must keep waiting, anything else is failure.
+    if (status === gl.TIMEOUT_EXPIRED) return
+    const pending = playback.pending
+    playback.fence = null
+    playback.pending = null
+    try { gl.deleteSync(fence) } catch { /* context lost */ }
+    let ok = status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED
+    if (ok) {
+      try {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, playback.pbo)
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, playback.bytes)
+        if (gl.getError() !== gl.NO_ERROR) ok = false
+      } catch { ok = false } finally { try { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null) } catch { /* context lost */ } }
+    }
+    if (!ok || !pending) {
+      try { gl.getError() } catch { /* context lost */ }
+      // A broken/lost fence must not replace auto-loop semantics: disable the
+      // async path and take a fresh synchronous sample on this same frame.
+      playback.asyncProbe = false
+      playback.lastProbe = 0
+      return
+    }
+    // Label the sample with its capture time, not the collection frame: readback
+    // latency must not stretch the measured stability window or duration.
+    applyProbe(pending.time)
+  }
+  function asyncProbe() {
+    if (!playbackTarget()) return false
+    let fence = null
+    try {
+      let pbo = playback.pbo
+      if (!pbo) { pbo = gl.createBuffer(); if (!pbo) return false; playback.pbo = pbo }
+      downsampledFrame()
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo)
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, playback.bytes.byteLength, gl.STREAM_READ)
+      gl.readPixels(0, 0, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, 0)
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      if (!fence) throw new Error('fenceSync unavailable')
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.flush()
+      // GL errors are flags, not exceptions: verify the whole issue sequence once
+      // so a rejected allocation/readback/flush can never leave a bad PBO or fence
+      // that later looks like a perfectly stable frame.
+      if (gl.getError() !== gl.NO_ERROR) throw new Error('PBO issue failed')
+    } catch {
+      if (fence) { try { gl.deleteSync(fence) } catch { /* context lost */ } }
+      try { gl.getError() } catch { /* context lost */ }
+      try { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null) } catch { /* context lost */ }
+      try { gl.bindFramebuffer(gl.FRAMEBUFFER, null) } catch { /* context lost */ }
+      playback.asyncProbe = false
+      return false
+    }
+    playback.fence = fence
+    playback.pending = { time: state.time }
+    return true
+  }
+  function detectImageEnd(now) {
+    if (!params.loop || params.loopMode !== 'auto' || playback.duration || params.speed === 0 || !program) return
+    if (mouse.down) { resetDetection(); return }
+    // Never start a second probe while one is in flight; collect as soon as the
+    // fence signals on a later drawn frame, then resume the 500 ms wall cadence.
+    if (playback.fence) {
+      pollProbe()
+      if (playback.fence || playback.asyncProbe) return
+    }
+    if (now - playback.lastProbe < 500) return
+    playback.lastProbe = now
+    if (playback.asyncProbe) {
+      if (asyncProbe()) return
+      // PBO allocation/fence/flush failure: fall back to the classic readback.
+      playback.lastProbe = now
+    }
+    syncProbe()
   }
   canvas.addEventListener('webglcontextlost', event => {
     event.preventDefault()
