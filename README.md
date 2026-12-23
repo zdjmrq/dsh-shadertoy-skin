@@ -199,6 +199,8 @@ Shader 没有通用的“播完”事件，因此自动模式是一种保守判�
 
 **0.4 主题兼容说明**：透明度设置覆盖 0.4 新增的卡片底、悬停底、40px 卡片图标底、文档预览和 macOS 侧栏 wash/glass；旧版已删除的 token 不再写入。加载占位 `--dsw-alias-bg-skeleton` 保留主题原生的 4%/8% 低透明度，不纳入玻璃层——它只是短暂的加载提示，不应变成大块不透明面板。
 
+**渲染性能说明**：自动循环结束探测改用 WebGL2 PBO + fence 异步读回，不再每 0.5 秒在渲染线程同步阻塞等待 16×16 像素；fence/GL 出错会安全退回经典同步探测，自动重播阈值与延迟语义不变。冷启动阶段并发初始化合并为 single-flight，同一内置作品只拉取、解析一次源码；ready、重载、切作品或失败重试会清掉本轮读取，不长期缓存开发中的文件。
+
 ## 安装
 
 **插件市场**：已上架 [dshmarket](https://dshmarket.com/)，搜索 `dsh-shadertoy-skin` 即可安装。
@@ -321,13 +323,14 @@ npm run test:audio       # mainSound → readPixels → WebAudio 真实出声验
 npm run test:panel       # 真实 client + 面板 + 播放器 + 磁盘持久化
 npm run test:ui          # 中性色、键盘、预览、专注编辑、窄屏
 npm run test:audit       # 主题/透明度组合、草稿恢复、多窗口 409、GPU 上下文丢失
-npm run test:core        # 自动结束/重播、设置恢复、字号与鼠标隔离回归
+npm run test:core        # 自动结束/重播（含 PBO 异步探测与回退）、设置恢复、字号与鼠标隔离回归
 npm run test:project     # 项目整体审查、音频暂停、导出与文件边界
 npm run test:multi       # 多文件导入/编辑、内置项目与 iChannelTime 的真实 WebGL 验证
 npm run test:worker      # 线程卡死、超时恢复、GPU 熔断、安全模式与音频设备失败隔离
 npm run test:editor      # 多文件标签编辑器、保存失败/重试/回滚
 npm run test:surfaces    # 设置页自身透明度与 iframe 合成
 npm run test:transparency # 18 组 DSH 0.4 语义表面组合（含新卡片、文档预览、macOS 侧栏玻璃）
+npm run test:singleflight # 冷启动初始化去重、iframe 重载、重叠切预设与失败重试
 npm run test:community   # 新内置项目、造山笔刷与地牢实际键盘玩法
 npm run test:adversarial # 恶意/畸形 Host 输入、坏 GLSL、伪造交互消息、连续切换
 npm run test:soak        # 可选长跑：反复切作品/开关背景/改窗口大小并检查页面堆增长（不进 CI）
